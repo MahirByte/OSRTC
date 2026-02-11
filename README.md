@@ -13,6 +13,14 @@ A desktop GUI utility that loads an ISO image and generates a *corrupted copy* u
 - Progress bar + status updates.
 - Safety guard: original file is never modified.
 
+## VirtualBox controls (optional)
+You can optionally configure a VirtualBox VM name so OSRTC will:
+1. Generate the corrupted output ISO.
+2. Mount that output ISO to the selected VM DVD drive using `VBoxManage storageattach`.
+3. Start the VM (optionally headless).
+
+This is intended for isolated disposable test VMs only.
+
 ## Run
 ```bash
 python3 operating_system_realtime_corruptor.py
