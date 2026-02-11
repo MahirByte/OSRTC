@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import os
 import random
+import shutil
+import subprocess
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -69,8 +71,8 @@ class CorruptorGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(APP_TITLE)
-        self.root.geometry("760x520")
-        self.root.minsize(700, 500)
+        self.root.geometry("860x640")
+        self.root.minsize(760, 560)
 
         self.input_file = tk.StringVar()
         self.output_file = tk.StringVar()
@@ -79,6 +81,14 @@ class CorruptorGUI:
         self.stretch = tk.BooleanVar(value=True)
         self.glitch = tk.BooleanVar(value=True)
         self.xor_noise = tk.BooleanVar(value=True)
+
+        self.use_virtualbox = tk.BooleanVar(value=False)
+        self.vm_name = tk.StringVar()
+        self.storage_controller = tk.StringVar(value="IDE")
+        self.storage_port = tk.StringVar(value="1")
+        self.storage_device = tk.StringVar(value="0")
+        self.start_headless = tk.BooleanVar(value=True)
+
         self.status = tk.StringVar(value="Select an ISO image to begin.")
         self.progress = tk.DoubleVar(value=0.0)
 
@@ -98,20 +108,20 @@ class CorruptorGUI:
             self.root,
             text=(
                 "Import an ISO image, tune vector corruption settings, then generate a corrupted copy. "
-                "Original file is never modified."
+                "Original file is never modified. Optional VirtualBox controls can mount output ISO in a test VM."
             ),
-            wraplength=700,
+            wraplength=800,
         )
         subtitle.grid(row=1, column=0, columnspan=3, sticky="w", **pad)
 
         ttk.Label(self.root, text="Input ISO file:").grid(row=2, column=0, sticky="w", **pad)
-        ttk.Entry(self.root, textvariable=self.input_file, width=72).grid(
+        ttk.Entry(self.root, textvariable=self.input_file, width=84).grid(
             row=3, column=0, columnspan=2, sticky="we", **pad
         )
         ttk.Button(self.root, text="Browse", command=self._pick_input).grid(row=3, column=2, sticky="e", **pad)
 
         ttk.Label(self.root, text="Output file:").grid(row=4, column=0, sticky="w", **pad)
-        ttk.Entry(self.root, textvariable=self.output_file, width=72).grid(
+        ttk.Entry(self.root, textvariable=self.output_file, width=84).grid(
             row=5, column=0, columnspan=2, sticky="we", **pad
         )
         ttk.Button(self.root, text="Save As", command=self._pick_output).grid(row=5, column=2, sticky="e", **pad)
@@ -120,10 +130,9 @@ class CorruptorGUI:
         options.grid(row=6, column=0, columnspan=3, sticky="nsew", **pad)
 
         ttk.Label(options, text="Corruption intensity:").grid(row=0, column=0, sticky="w", padx=10, pady=8)
-        intensity_scale = ttk.Scale(
-            options, from_=1, to=100, variable=self.intensity, orient="horizontal", length=360
+        ttk.Scale(options, from_=1, to=100, variable=self.intensity, orient="horizontal", length=360).grid(
+            row=0, column=1, sticky="we", padx=10, pady=8
         )
-        intensity_scale.grid(row=0, column=1, sticky="we", padx=10, pady=8)
         ttk.Label(options, textvariable=self.intensity).grid(row=0, column=2, sticky="e", padx=10, pady=8)
 
         ttk.Label(options, text="Random seed:").grid(row=1, column=0, sticky="w", padx=10, pady=8)
@@ -138,23 +147,54 @@ class CorruptorGUI:
         ttk.Checkbutton(options, text="XOR noise vector", variable=self.xor_noise).grid(
             row=2, column=2, sticky="w", padx=10, pady=6
         )
+        options.columnconfigure(1, weight=1)
 
-        self.progress_bar = ttk.Progressbar(
-            self.root, variable=self.progress, mode="determinate", maximum=100
+        vbox = ttk.LabelFrame(self.root, text="VirtualBox Test VM Controls (Optional)")
+        vbox.grid(row=7, column=0, columnspan=3, sticky="nsew", **pad)
+
+        ttk.Checkbutton(
+            vbox,
+            text="After corruption, mount output ISO and start VirtualBox VM",
+            variable=self.use_virtualbox,
+        ).grid(row=0, column=0, columnspan=4, sticky="w", padx=10, pady=8)
+
+        ttk.Label(vbox, text="VM name:").grid(row=1, column=0, sticky="w", padx=10, pady=6)
+        ttk.Entry(vbox, textvariable=self.vm_name, width=28).grid(row=1, column=1, sticky="w", padx=10, pady=6)
+
+        ttk.Label(vbox, text="Controller:").grid(row=1, column=2, sticky="e", padx=10, pady=6)
+        ttk.Entry(vbox, textvariable=self.storage_controller, width=14).grid(
+            row=1, column=3, sticky="w", padx=10, pady=6
         )
-        self.progress_bar.grid(row=7, column=0, columnspan=3, sticky="we", **pad)
+
+        ttk.Label(vbox, text="Port:").grid(row=2, column=0, sticky="w", padx=10, pady=6)
+        ttk.Entry(vbox, textvariable=self.storage_port, width=8).grid(row=2, column=1, sticky="w", padx=10, pady=6)
+
+        ttk.Label(vbox, text="Device:").grid(row=2, column=2, sticky="e", padx=10, pady=6)
+        ttk.Entry(vbox, textvariable=self.storage_device, width=8).grid(row=2, column=3, sticky="w", padx=10, pady=6)
+
+        ttk.Checkbutton(vbox, text="Start VM headless", variable=self.start_headless).grid(
+            row=3, column=0, columnspan=2, sticky="w", padx=10, pady=6
+        )
+
+        ttk.Label(
+            vbox,
+            text="Use isolated disposable VMs only. This tool does not inject into host or guest systems.",
+            foreground="#5b3a00",
+        ).grid(row=4, column=0, columnspan=4, sticky="w", padx=10, pady=6)
+
+        self.progress_bar = ttk.Progressbar(self.root, variable=self.progress, mode="determinate", maximum=100)
+        self.progress_bar.grid(row=8, column=0, columnspan=3, sticky="we", **pad)
 
         ttk.Label(self.root, textvariable=self.status, foreground="#304050").grid(
-            row=8, column=0, columnspan=3, sticky="w", **pad
+            row=9, column=0, columnspan=3, sticky="w", **pad
         )
 
         buttons = ttk.Frame(self.root)
-        buttons.grid(row=9, column=0, columnspan=3, sticky="e", padx=12, pady=12)
+        buttons.grid(row=10, column=0, columnspan=3, sticky="e", padx=12, pady=12)
         ttk.Button(buttons, text="Corrupt OS Image", command=self._start_corruption).pack(side="right")
 
         self.root.columnconfigure(0, weight=1)
         self.root.columnconfigure(1, weight=1)
-        options.columnconfigure(1, weight=1)
 
     def _pick_input(self) -> None:
         path = filedialog.askopenfilename(
@@ -200,6 +240,10 @@ class CorruptorGUI:
             messagebox.showerror("Invalid seed", "Seed must be an integer.")
             return
 
+        if self.use_virtualbox.get() and not self.vm_name.get().strip():
+            messagebox.showerror("VirtualBox config", "Provide a VM name when VirtualBox mode is enabled.")
+            return
+
         worker = threading.Thread(target=self._corrupt_file, args=(src, dst, seed), daemon=True)
         worker.start()
 
@@ -231,6 +275,11 @@ class CorruptorGUI:
                     self._set_status(f"Corrupting image... {pct:.1f}%", pct)
 
             digest = hasher.hexdigest()[:16]
+
+            vbox_note = ""
+            if self.use_virtualbox.get():
+                vbox_note = self._mount_and_start_vm(dst)
+
             self._set_status("Corruption finished.", 100)
             self.root.after(
                 0,
@@ -240,12 +289,59 @@ class CorruptorGUI:
                         "Corrupted output generated successfully.\n\n"
                         f"Output: {dst}\n"
                         f"SHA256 (truncated): {digest}"
+                        f"{vbox_note}"
                     ),
                 ),
             )
         except Exception as exc:  # noqa: BLE001 - show user-friendly runtime errors
             self._set_status("Corruption failed.", 0)
             self.root.after(0, lambda: messagebox.showerror("Error", str(exc)))
+
+    def _mount_and_start_vm(self, iso_path: str) -> str:
+        vboxmanage = shutil.which("VBoxManage")
+        if not vboxmanage:
+            raise RuntimeError("VBoxManage not found. Install VirtualBox or disable VirtualBox mode.")
+
+        vm_name = self.vm_name.get().strip()
+        controller = self.storage_controller.get().strip() or "IDE"
+
+        try:
+            port = int(self.storage_port.get().strip())
+            device = int(self.storage_device.get().strip())
+        except ValueError as exc:
+            raise RuntimeError("VirtualBox port/device must be integers.") from exc
+
+        self._set_status("Attaching ISO in VirtualBox VM...", 99)
+
+        attach_cmd = [
+            vboxmanage,
+            "storageattach",
+            vm_name,
+            "--storagectl",
+            controller,
+            "--port",
+            str(port),
+            "--device",
+            str(device),
+            "--type",
+            "dvddrive",
+            "--medium",
+            iso_path,
+        ]
+        result = subprocess.run(attach_cmd, check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"Failed to attach ISO in VirtualBox: {result.stderr.strip() or result.stdout.strip()}")
+
+        start_cmd = [vboxmanage, "startvm", vm_name]
+        if self.start_headless.get():
+            start_cmd.extend(["--type", "headless"])
+        start = subprocess.run(start_cmd, check=False, capture_output=True, text=True)
+
+        if start.returncode != 0:
+            # VM may already be running after successful mount; report non-fatal detail.
+            return f"\nVirtualBox note: ISO attached to '{vm_name}', but VM start returned: {start.stderr.strip() or start.stdout.strip()}"
+
+        return f"\nVirtualBox: ISO mounted and VM '{vm_name}' started."
 
     def _set_status(self, text: str, progress: float) -> None:
         self.root.after(0, lambda: self.status.set(text))
